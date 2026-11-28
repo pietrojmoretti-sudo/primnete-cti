@@ -14,7 +14,9 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import com.example.MainActivity
 import com.example.R
+import com.example.data.CloudSyncException
 import com.example.data.PrintRepository
+import com.example.model.CloudSyncStatus
 import com.example.model.JobStatus
 import com.example.printer.PrintJobExecutor
 import kotlinx.coroutines.CoroutineScope
@@ -86,21 +88,20 @@ class AutoPrintForegroundService : Service() {
                         .filter { it.resolvedStatus == JobStatus.PENDING && it.id.isNotBlank() }
                         .sortedBy { it.createdAtMillis }
 
+                    // Sequential execution: print -> ack one by one in FIFO order
                     for (job in pendingJobs) {
-                        launch {
-                            val execResult = PrintJobExecutor.processPendingJob(
-                                context = applicationContext,
-                                repository = repository,
-                                config = config,
-                                job = job
-                            )
-                            if (execResult != null) {
-                                if (execResult.success) {
-                                    printedCount++
-                                    updateNotification("Stampato '${job.title}' (${execResult.transportLabel}) • Tot: $printedCount")
-                                } else {
-                                    updateNotification("Errore stampa '${job.title}': ${execResult.message}")
-                                }
+                        val execResult = PrintJobExecutor.processPendingJob(
+                            context = applicationContext,
+                            repository = repository,
+                            config = config,
+                            job = job
+                        )
+                        if (execResult != null) {
+                            if (execResult.success) {
+                                printedCount++
+                                updateNotification("Stampato '${job.title}' (${execResult.transportLabel}) • Tot: $printedCount")
+                            } else {
+                                updateNotification("Errore stampa '${job.title}': ${execResult.message}")
                             }
                         }
                     }
@@ -117,11 +118,55 @@ class AutoPrintForegroundService : Service() {
                 } catch (_: Exception) {
                     null
                 }
+                var nextDelayMs = (cfg?.cloudPollIntervalSec ?: 10L).coerceIn(2L, 300L) * 1000L
+
                 if (cfg != null && cfg.cloudPollEnabled && cfg.cloudEndpointUrl.isNotBlank()) {
-                    repository.syncFromCloudEndpoint()
+                    val syncRes = repository.syncFromCloudEndpoint()
+                    syncRes.fold(
+                        onSuccess = { added ->
+                            val msg = if (added > 0) {
+                                "Ricevuti $added nuovi ordini da Pizz'Orto!"
+                            } else {
+                                "Connesso a Pizz'Orto • Nessun nuovo ordine."
+                            }
+                            _cloudStatus.value = CloudSyncStatus(
+                                lastSyncMillis = System.currentTimeMillis(),
+                                lastMessage = msg,
+                                isError = false,
+                                pulledCount = added
+                            )
+                        },
+                        onFailure = { err ->
+                            val cloudErr = err as? CloudSyncException
+                            val msg = cloudErr?.message ?: "Errore Cloud: ${err.message ?: "Connessione fallita"}"
+                            if (cloudErr?.isAuthFailure == true) {
+                                repository.savePrinterConfig(cfg.copy(cloudPollEnabled = false))
+                                _cloudStatus.value = CloudSyncStatus(
+                                    lastSyncMillis = System.currentTimeMillis(),
+                                    lastMessage = msg,
+                                    isError = true,
+                                    authPaused = true
+                                )
+                                updateNotification("Errore 401: verifica chiave X-POS-Key")
+                            } else {
+                                val retryAfterSec = cloudErr?.retryAfterSeconds
+                                val backoffUntil = if (retryAfterSec != null) {
+                                    nextDelayMs = retryAfterSec * 1000L
+                                    System.currentTimeMillis() + nextDelayMs
+                                } else {
+                                    0L
+                                }
+                                _cloudStatus.value = CloudSyncStatus(
+                                    lastSyncMillis = System.currentTimeMillis(),
+                                    lastMessage = msg,
+                                    isError = true,
+                                    backoffUntilMillis = backoffUntil
+                                )
+                            }
+                        }
+                    )
                 }
-                val intervalMs = (cfg?.cloudPollIntervalSec ?: 5L).coerceIn(2L, 300L) * 1000L
-                delay(intervalMs)
+                delay(nextDelayMs)
             }
         }
     }
@@ -198,6 +243,9 @@ class AutoPrintForegroundService : Service() {
 
         private val _isRunning = MutableStateFlow(false)
         val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
+
+        private val _cloudStatus = MutableStateFlow<CloudSyncStatus?>(null)
+        val cloudStatus: StateFlow<CloudSyncStatus?> = _cloudStatus.asStateFlow()
 
         fun start(context: Context) {
             val intent = Intent(context, AutoPrintForegroundService::class.java)

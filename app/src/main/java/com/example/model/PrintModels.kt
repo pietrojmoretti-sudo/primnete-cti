@@ -64,18 +64,19 @@ data class PrinterConfig(
     val headerText: String = "PIZZ'ORTO • CITAQ H10-3",
     val footerText: String = "Grazie e buon lavoro!",
     val cloudPollEnabled: Boolean = false,
-    val cloudEndpointUrl: String = "",
+    val cloudEndpointUrl: String = DEFAULT_PIZZORTO_ENDPOINT,
     val cloudAckUrl: String = "",
     val cloudApiKey: String = "",
-    val cloudPollIntervalSec: Long = 5L
+    val cloudPollIntervalSec: Long = 10L
 ) {
     val resolvedTransport: TransportType get() = TransportType.fromWire(transportType)
     val columnsCount: Int get() = if (paperWidthMm <= 58L) 32 else 48
 
     companion object {
         const val DEFAULT_PRINTER_ID = "citaq_h10_3_primary"
+        const val DEFAULT_PIZZORTO_ENDPOINT = "https://pizzortocesate.phoenixonline.it/api/pos/print-queue"
         val SUPPORTED_BAUD_RATES = listOf(9600L, 19200L, 38400L, 57600L, 115200L)
-        val POLL_INTERVALS_SEC = listOf(3L, 5L, 10L, 30L)
+        val POLL_INTERVALS_SEC = listOf(5L, 10L, 15L, 30L)
         val COMMON_CITAQ_PORTS = listOf(
             "/dev/ttyS1",
             "/dev/ttyS3",
@@ -101,6 +102,7 @@ data class PrintJob(
     val cutPaper: Boolean = true,
     val qrPayload: String? = null,
     val errorMessage: String? = null,
+    val ackSynced: Boolean = true,
     val createdAtMillis: Long = System.currentTimeMillis(),
     val updatedAtMillis: Long = System.currentTimeMillis(),
     val printedAtMillis: Long? = null
@@ -128,8 +130,10 @@ data class PrintExecutionResult(
 
 data class CloudSyncStatus(
     val lastSyncMillis: Long? = null,
-    val lastMessage: String = "Polling Cloud non configurato",
+    val lastMessage: String = "Inserisci la chiave X-POS-Key e attiva il polling Cloud Pizz'Orto",
     val isError: Boolean = false,
+    val authPaused: Boolean = false,
+    val backoffUntilMillis: Long = 0L,
     val pulledCount: Int = 0
 )
 

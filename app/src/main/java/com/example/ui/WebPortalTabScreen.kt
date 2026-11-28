@@ -77,10 +77,10 @@ fun WebPortalTabScreen(
     val loadedConfig = (configState as? UiState.Success)?.data
 
     var cloudPollEnabled by remember { mutableStateOf(false) }
-    var cloudEndpointUrl by remember { mutableStateOf("") }
+    var cloudEndpointUrl by remember { mutableStateOf(PrinterConfig.DEFAULT_PIZZORTO_ENDPOINT) }
     var cloudAckUrl by remember { mutableStateOf("") }
     var cloudApiKey by remember { mutableStateOf("") }
-    var pollIntervalSec by remember { mutableLongStateOf(5L) }
+    var pollIntervalSec by remember { mutableLongStateOf(10L) }
 
     LaunchedEffect(loadedConfig) {
         if (loadedConfig != null) {
@@ -174,7 +174,7 @@ fun WebPortalTabScreen(
                         value = cloudEndpointUrl,
                         onValueChange = { cloudEndpointUrl = it },
                         label = { Text("URL Endpoint Coda Stampe (GET)") },
-                        placeholder = { Text("https://tuo-pizzorto.run.app/api/pos/print-queue") },
+                        placeholder = { Text(PrinterConfig.DEFAULT_PIZZORTO_ENDPOINT) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -279,7 +279,7 @@ fun WebPortalTabScreen(
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Sincronizza Ora")
+                            Text("Controlla ora")
                         }
                     }
                 }

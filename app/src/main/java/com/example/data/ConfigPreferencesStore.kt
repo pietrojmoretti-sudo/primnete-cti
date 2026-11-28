@@ -38,10 +38,10 @@ class ConfigPreferencesStore(context: Context) {
             headerText = prefs[KEY_HEADER_TEXT] ?: "PIZZ'ORTO • CITAQ H10-3",
             footerText = prefs[KEY_FOOTER_TEXT] ?: "Grazie e buon lavoro!",
             cloudPollEnabled = prefs[KEY_CLOUD_POLL_ENABLED] ?: false,
-            cloudEndpointUrl = prefs[KEY_CLOUD_ENDPOINT] ?: "",
+            cloudEndpointUrl = prefs[KEY_CLOUD_ENDPOINT] ?: PrinterConfig.DEFAULT_PIZZORTO_ENDPOINT,
             cloudAckUrl = prefs[KEY_CLOUD_ACK_URL] ?: "",
             cloudApiKey = prefs[KEY_CLOUD_API_KEY] ?: "",
-            cloudPollIntervalSec = prefs[KEY_CLOUD_INTERVAL] ?: 5L
+            cloudPollIntervalSec = prefs[KEY_CLOUD_INTERVAL] ?: 10L
         )
     }
 

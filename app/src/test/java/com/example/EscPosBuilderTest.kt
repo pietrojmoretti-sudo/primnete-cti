@@ -71,9 +71,10 @@ class EscPosBuilderTest {
         val config = PrinterConfig(paperWidthMm = 80L)
         val job = PrintJob(
             title = "Consuntivo Laboratorio Pizz'Orto",
-            content = "CONSUNTIVO — Ritiro 30 novembre 2026\nFinestra 18:00–19:00 · Cesate\nQUANTITÀ: 0\n• Nessun articolo",
+            content = "CONSUNTIVO — Ritiro 30 novembre 2026\nFinestra 18:00–19:00 · Cesate\n2× Margherita · 1× Diavola\nQUANTITÀ: 3\n• Nessun altro articolo",
             jobType = JobType.TEXT.wire,
-            source = JobSource.WEB_PORTAL.wire
+            source = JobSource.WEB_PORTAL.wire,
+            copies = 2L
         )
 
         val bytes = EscPosBuilder.buildEscPosBytes(config, job)

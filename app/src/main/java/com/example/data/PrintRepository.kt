@@ -44,7 +44,7 @@ class PrintRepository(
         remoteJobId: String? = null
     ): Result<String> = runCatching {
         val cleanTitle = title.trim().take(120)
-        val cleanContent = content.trim().take(16000)
+        val cleanContent = content.trimEnd().take(16000)
         require(cleanTitle.isNotEmpty()) { "Il titolo della stampa non può essere vuoto." }
         require(cleanContent.isNotEmpty()) { "Il contenuto della stampa non può essere vuoto." }
 
@@ -64,10 +64,11 @@ class PrintRepository(
                 jobType = jobType.wire,
                 source = source.wire,
                 status = JobStatus.PENDING.wire,
-                copies = copies.coerceIn(1L, 5L),
+                copies = copies.coerceIn(1L, 10L),
                 cutPaper = cutPaper,
                 qrPayload = qrPayload?.trim()?.take(500)?.takeIf { it.isNotEmpty() },
                 errorMessage = null,
+                ackSynced = remoteJobId.isNullOrBlank(),
                 createdAtMillis = now,
                 updatedAtMillis = now,
                 printedAtMillis = null
@@ -76,7 +77,29 @@ class PrintRepository(
         id
     }
 
+    suspend fun flushPendingAcks(): Result<Int> = runCatching {
+        val config = prefs.configFlow.first()
+        val pendingAcks = dao.getPendingAckJobs()
+        var synced = 0
+        for (entity in pendingAcks) {
+            val remoteId = entity.remoteJobId ?: continue
+            val isPrinted = entity.status == JobStatus.PRINTED.wire
+            val ackRes = cloudClient.acknowledgeJob(
+                config = config,
+                remoteJobId = remoteId,
+                printed = isPrinted,
+                printedAtMillis = entity.printedAtMillis ?: entity.updatedAtMillis,
+                errorMessage = entity.errorMessage
+            )
+            ackRes.getOrThrow()
+            dao.markAckSynced(entity.id)
+            synced++
+        }
+        synced
+    }
+
     suspend fun syncFromCloudEndpoint(): Result<Int> = runCatching {
+        flushPendingAcks().getOrThrow()
         val config = prefs.configFlow.first()
         val fetched = cloudClient.fetchPendingJobs(config).getOrThrow()
         var inserted = 0
@@ -105,18 +128,49 @@ class PrintRepository(
 
     suspend fun markJobPrinted(job: PrintJob): Result<Unit> = runCatching {
         val now = System.currentTimeMillis()
-        dao.markPrinted(job.id, JobStatus.PRINTED.wire, now, now)
-        if (!job.remoteJobId.isNullOrBlank()) {
+        val hasRemote = !job.remoteJobId.isNullOrBlank()
+        dao.markPrinted(
+            id = job.id,
+            status = JobStatus.PRINTED.wire,
+            printedAt = now,
+            updatedAt = now,
+            ackSynced = !hasRemote
+        )
+        if (hasRemote) {
             val config = prefs.configFlow.first()
-            cloudClient.acknowledgeJob(config, job.remoteJobId, printed = true)
+            val ackRes = cloudClient.acknowledgeJob(
+                config = config,
+                remoteJobId = job.remoteJobId!!,
+                printed = true,
+                printedAtMillis = now
+            )
+            if (ackRes.isSuccess) {
+                dao.markAckSynced(job.id)
+            }
         }
     }
 
     suspend fun markJobFailed(job: PrintJob, errorMessage: String): Result<Unit> = runCatching {
-        dao.markFailed(job.id, JobStatus.FAILED.wire, errorMessage.take(300), System.currentTimeMillis())
-        if (!job.remoteJobId.isNullOrBlank()) {
+        val now = System.currentTimeMillis()
+        val hasRemote = !job.remoteJobId.isNullOrBlank()
+        dao.markFailed(
+            id = job.id,
+            status = JobStatus.FAILED.wire,
+            errorMessage = errorMessage.take(1000),
+            updatedAt = now,
+            ackSynced = !hasRemote
+        )
+        if (hasRemote) {
             val config = prefs.configFlow.first()
-            cloudClient.acknowledgeJob(config, job.remoteJobId, printed = false, errorMessage = errorMessage)
+            val ackRes = cloudClient.acknowledgeJob(
+                config = config,
+                remoteJobId = job.remoteJobId!!,
+                printed = false,
+                errorMessage = errorMessage
+            )
+            if (ackRes.isSuccess) {
+                dao.markAckSynced(job.id)
+            }
         }
     }
 

@@ -5,6 +5,7 @@ import android.hardware.usb.UsbDevice
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.CloudSyncException
 import com.example.data.PrintRepository
 import com.example.model.CloudSyncStatus
 import com.example.model.JobSource
@@ -129,6 +130,17 @@ class PrintDashboardViewModel(
         scanHardwareInterfaces()
         observeAndAutoPrintInForeground()
         startForegroundCloudPolling()
+        observeServiceCloudStatus()
+    }
+
+    private fun observeServiceCloudStatus() {
+        viewModelScope.launch {
+            AutoPrintForegroundService.cloudStatus.collect { serviceStatus ->
+                if (serviceStatus != null && AutoPrintForegroundService.isRunning.value) {
+                    _cloudSyncStatus.value = serviceStatus
+                }
+            }
+        }
     }
 
     private fun observeAndAutoPrintInForeground() {
@@ -145,17 +157,16 @@ class PrintDashboardViewModel(
                     .filter { it.resolvedStatus == JobStatus.PENDING && it.id.isNotBlank() }
                     .sortedBy { it.createdAtMillis }
 
+                // Sequential print -> ack one by one
                 for (job in pending) {
-                    launch {
-                        val exec = PrintJobExecutor.processPendingJob(
-                            context = context,
-                            repository = repository,
-                            config = config,
-                            job = job
-                        )
-                        if (exec != null && !exec.success) {
-                            _snackbarMessage.value = exec.message
-                        }
+                    val exec = PrintJobExecutor.processPendingJob(
+                        context = context,
+                        repository = repository,
+                        config = config,
+                        job = job
+                    )
+                    if (exec != null && !exec.success) {
+                        _snackbarMessage.value = exec.message
                     }
                 }
             }
@@ -166,13 +177,20 @@ class PrintDashboardViewModel(
         viewModelScope.launch {
             while (isActive) {
                 val cfg = currentConfigOrDefault()
+                var delayMs = cfg.cloudPollIntervalSec.coerceIn(2L, 300L) * 1000L
+                val now = System.currentTimeMillis()
+                val backoffUntil = _cloudSyncStatus.value.backoffUntilMillis
                 if (!AutoPrintForegroundService.isRunning.value &&
                     cfg.cloudPollEnabled &&
-                    cfg.cloudEndpointUrl.isNotBlank()
+                    cfg.cloudEndpointUrl.isNotBlank() &&
+                    now >= backoffUntil
                 ) {
-                    performCloudSync(showSnackbar = false)
+                    val nextBackoffMs = performCloudSync(showSnackbar = false)
+                    if (nextBackoffMs > 0L) {
+                        delayMs = nextBackoffMs
+                    }
                 }
-                delay(cfg.cloudPollIntervalSec.coerceIn(2L, 300L) * 1000L)
+                delay(delayMs)
             }
         }
     }
@@ -196,7 +214,7 @@ class PrintDashboardViewModel(
         }
     }
 
-    private suspend fun performCloudSync(showSnackbar: Boolean) {
+    private suspend fun performCloudSync(showSnackbar: Boolean): Long {
         val cfg = currentConfigOrDefault()
         if (cfg.cloudEndpointUrl.isBlank()) {
             _cloudSyncStatus.value = CloudSyncStatus(
@@ -205,9 +223,10 @@ class PrintDashboardViewModel(
                 isError = true
             )
             if (showSnackbar) _snackbarMessage.value = _cloudSyncStatus.value.lastMessage
-            return
+            return 0L
         }
 
+        var suggestedBackoffMs = 0L
         repository.syncFromCloudEndpoint().fold(
             onSuccess = { added ->
                 val msg = if (added > 0) {
@@ -224,15 +243,35 @@ class PrintDashboardViewModel(
                 if (showSnackbar) _snackbarMessage.value = msg
             },
             onFailure = { err ->
-                val msg = "Errore Cloud: ${err.message ?: "Connessione fallita"}"
-                _cloudSyncStatus.value = CloudSyncStatus(
-                    lastSyncMillis = System.currentTimeMillis(),
-                    lastMessage = msg,
-                    isError = true
-                )
+                val cloudErr = err as? CloudSyncException
+                val msg = cloudErr?.message ?: "Errore Cloud: ${err.message ?: "Connessione fallita"}"
+                if (cloudErr?.isAuthFailure == true) {
+                    repository.savePrinterConfig(cfg.copy(cloudPollEnabled = false))
+                    _cloudSyncStatus.value = CloudSyncStatus(
+                        lastSyncMillis = System.currentTimeMillis(),
+                        lastMessage = msg,
+                        isError = true,
+                        authPaused = true
+                    )
+                } else {
+                    val retryAfterSec = cloudErr?.retryAfterSeconds
+                    val backoffUntil = if (retryAfterSec != null) {
+                        suggestedBackoffMs = retryAfterSec * 1000L
+                        System.currentTimeMillis() + suggestedBackoffMs
+                    } else {
+                        0L
+                    }
+                    _cloudSyncStatus.value = CloudSyncStatus(
+                        lastSyncMillis = System.currentTimeMillis(),
+                        lastMessage = msg,
+                        isError = true,
+                        backoffUntilMillis = backoffUntil
+                    )
+                }
                 if (showSnackbar) _snackbarMessage.value = msg
             }
         )
+        return suggestedBackoffMs
     }
 
     fun toggleLanPortalServer(enable: Boolean) {

@@ -23,31 +23,46 @@ data class RemotePrintPayload(
     val qrPayload: String?
 )
 
+class CloudSyncException(
+    val httpCode: Int? = null,
+    val retryAfterSeconds: Long? = null,
+    val isAuthFailure: Boolean = false,
+    override val message: String
+) : Exception(message)
+
 class CloudPrintSyncClient {
 
     private val client = OkHttpClient.Builder()
-        .connectTimeout(6, TimeUnit.SECONDS)
-        .readTimeout(10, TimeUnit.SECONDS)
-        .writeTimeout(6, TimeUnit.SECONDS)
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
+        .writeTimeout(8, TimeUnit.SECONDS)
         .build()
 
     suspend fun fetchPendingJobs(config: PrinterConfig): Result<List<RemotePrintPayload>> =
         withContext(Dispatchers.IO) {
-            val url = config.cloudEndpointUrl.trim()
-            if (url.isBlank()) {
-                return@withContext Result.failure(IllegalArgumentException("URL Endpoint Cloud mancante."))
-            }
+            val url = resolveQueueUrl(config)
+                ?: return@withContext Result.failure(
+                    CloudSyncException(message = "URL Endpoint Cloud mancante.")
+                )
             try {
-                val requestBuilder = Request.Builder().url(url).get()
-                if (config.cloudApiKey.isNotBlank()) {
-                    requestBuilder.addHeader("X-POS-Key", config.cloudApiKey.trim())
-                    requestBuilder.addHeader("Authorization", "Bearer ${config.cloudApiKey.trim()}")
+                val requestBuilder = Request.Builder()
+                    .url(url)
+                    .addHeader("Accept", "application/json")
+                    .get()
+                val key = config.cloudApiKey.trim()
+                if (key.isNotEmpty()) {
+                    requestBuilder.addHeader("X-POS-Key", key)
+                    requestBuilder.addHeader("Authorization", "Bearer $key")
                 }
                 client.newCall(requestBuilder.build()).execute().use { response ->
                     val bodyStr = response.body?.string().orEmpty()
                     if (!response.isSuccessful) {
                         return@withContext Result.failure(
-                            IllegalStateException("HTTP ${response.code}: ${bodyStr.take(120)}")
+                            buildHttpError(
+                                code = response.code,
+                                retryAfterHeader = response.header("Retry-After"),
+                                bodyStr = bodyStr
+                            )
                         )
                     }
                     if (bodyStr.isBlank()) {
@@ -57,7 +72,11 @@ class CloudPrintSyncClient {
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "Cloud fetch failed: ${e.message}")
-                Result.failure(e)
+                Result.failure(
+                    CloudSyncException(
+                        message = e.message ?: "Errore di rete verso Pizz'Orto"
+                    )
+                )
             }
         }
 
@@ -65,36 +84,109 @@ class CloudPrintSyncClient {
         config: PrinterConfig,
         remoteJobId: String,
         printed: Boolean,
+        printedAtMillis: Long = System.currentTimeMillis(),
         errorMessage: String? = null
-    ) = withContext(Dispatchers.IO) {
-        val ackUrl = resolveAckUrl(config) ?: return@withContext
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val ackUrl = resolveAckUrl(config)
+            ?: return@withContext Result.failure(
+                CloudSyncException(message = "URL ACK Cloud mancante.")
+            )
         try {
             val payload = JSONObject().apply {
                 put("jobId", remoteJobId)
                 put("status", if (printed) "printed" else "failed")
-                put("printedAt", System.currentTimeMillis())
-                if (!errorMessage.isNullOrBlank()) {
-                    put("errorMessage", errorMessage.take(300))
+                if (printed) {
+                    put("printedAt", printedAtMillis)
+                } else {
+                    put(
+                        "errorMessage",
+                        (errorMessage ?: "Errore stampa sconosciuto").trim().take(1000)
+                    )
                 }
             }
-            val body = payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
-            val reqBuilder = Request.Builder().url(ackUrl).post(body)
-            if (config.cloudApiKey.isNotBlank()) {
-                reqBuilder.addHeader("X-POS-Key", config.cloudApiKey.trim())
-                reqBuilder.addHeader("Authorization", "Bearer ${config.cloudApiKey.trim()}")
+            val body = payload.toString()
+                .toRequestBody("application/json; charset=utf-8".toMediaType())
+            val reqBuilder = Request.Builder()
+                .url(ackUrl)
+                .addHeader("Accept", "application/json")
+                .post(body)
+            val key = config.cloudApiKey.trim()
+            if (key.isNotEmpty()) {
+                reqBuilder.addHeader("X-POS-Key", key)
+                reqBuilder.addHeader("Authorization", "Bearer $key")
             }
-            client.newCall(reqBuilder.build()).execute().close()
+            client.newCall(reqBuilder.build()).execute().use { response ->
+                val respBody = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    return@withContext Result.failure(
+                        buildHttpError(
+                            code = response.code,
+                            retryAfterHeader = response.header("Retry-After"),
+                            bodyStr = respBody
+                        )
+                    )
+                }
+                Result.success(Unit)
+            }
         } catch (e: Exception) {
             Log.w(TAG, "Ack failed for $remoteJobId: ${e.message}")
+            Result.failure(
+                CloudSyncException(
+                    message = e.message ?: "Invio ACK fallito"
+                )
+            )
+        }
+    }
+
+    private fun buildHttpError(
+        code: Int,
+        retryAfterHeader: String?,
+        bodyStr: String
+    ): CloudSyncException {
+        return when (code) {
+            401 -> CloudSyncException(
+                httpCode = 401,
+                isAuthFailure = true,
+                message = "Chiave X-POS-Key mancante o errata (401). Polling messo in pausa per evitare il blocco IP."
+            )
+
+            429 -> {
+                val retrySec = retryAfterHeader?.trim()?.toLongOrNull()?.coerceIn(10L, 600L) ?: 60L
+                CloudSyncException(
+                    httpCode = 429,
+                    retryAfterSeconds = retrySec,
+                    message = "Troppi tentativi dal POS (429). Attesa automatica di ${retrySec}s (Retry-After)."
+                )
+            }
+
+            503 -> CloudSyncException(
+                httpCode = 503,
+                retryAfterSeconds = 60L,
+                message = "Chiave POS_PRINT_API_KEY non ancora configurata sul server Pizz'Orto (503)."
+            )
+
+            else -> CloudSyncException(
+                httpCode = code,
+                message = "HTTP $code: ${bodyStr.take(140)}"
+            )
+        }
+    }
+
+    private fun resolveQueueUrl(config: PrinterConfig): String? {
+        val raw = config.cloudEndpointUrl.trim().trimEnd('/')
+        if (raw.isBlank()) return null
+        return if (raw.contains("/api/")) {
+            raw
+        } else {
+            "$raw/api/pos/print-queue"
         }
     }
 
     private fun resolveAckUrl(config: PrinterConfig): String? {
         val explicit = config.cloudAckUrl.trim()
         if (explicit.isNotBlank()) return explicit
-        val base = config.cloudEndpointUrl.trim().substringBefore("?")
-        if (base.isBlank()) return null
-        return if (base.endsWith("/")) "${base}ack" else "$base/ack"
+        val queueUrl = resolveQueueUrl(config)?.substringBefore("?") ?: return null
+        return if (queueUrl.endsWith("/")) "${queueUrl}ack" else "$queueUrl/ack"
     }
 
     private fun parseFlexibleJobsJson(raw: String): List<RemotePrintPayload> {
@@ -126,9 +218,13 @@ class CloudPrintSyncClient {
             }
             val title = item.optString("title", "Ordine Pizz'Orto").ifBlank { "Ordine Pizz'Orto" }
             val jobType = JobType.fromWire(item.optString("jobType", "text"))
-            val copies = item.optLong("copies", 1L).coerceIn(1L, 5L)
+            val copies = item.optLong("copies", 1L).coerceIn(1L, 10L)
             val cutPaper = item.optBoolean("cutPaper", true)
-            val qr = item.optString("qrPayload", "").takeIf { it.isNotBlank() }
+            val qr = if (item.isNull("qrPayload")) {
+                null
+            } else {
+                item.optString("qrPayload", "").takeIf { it.isNotBlank() && it != "null" }
+            }
 
             results.add(
                 RemotePrintPayload(
