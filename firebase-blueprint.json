@@ -1,0 +1,198 @@
+{
+  "entities": {
+    "PrinterConfig": {
+      "title": "PrinterConfig",
+      "description": "Configuration and live telemetry state of a CITAQ H10-3 80mm thermal POS printer.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "deviceName": {
+          "type": "string",
+          "description": "Human-readable name of the POS terminal."
+        },
+        "model": {
+          "type": "string",
+          "description": "Hardware model identifier (e.g. H10-3)."
+        },
+        "transportType": {
+          "type": "string",
+          "enum": ["serial", "usb", "tcp", "preview"],
+          "description": "Physical printer transport interface."
+        },
+        "serialPort": {
+          "type": "string",
+          "description": "Linux serial tty device path (e.g. /dev/ttyS1)."
+        },
+        "baudRate": {
+          "type": "integer",
+          "description": "Serial UART baud rate (e.g. 115200)."
+        },
+        "tcpHost": {
+          "type": "string",
+          "description": "LAN IP address when using TCP/9100 transport."
+        },
+        "tcpPort": {
+          "type": "integer",
+          "description": "TCP port for raw ESC/POS socket."
+        },
+        "paperWidthMm": {
+          "type": "integer",
+          "description": "Thermal paper roll width in mm (80 or 58)."
+        },
+        "autoPrintEnabled": {
+          "type": "boolean",
+          "description": "Whether incoming cloud jobs print automatically."
+        },
+        "cutPaperDefault": {
+          "type": "boolean",
+          "description": "Whether to send ESC/POS paper cut after each job."
+        },
+        "openDrawerOnReceipt": {
+          "type": "boolean",
+          "description": "Whether to trigger RJ11 cash drawer pulse on receipts."
+        },
+        "headerText": {
+          "type": "string",
+          "description": "Default store/terminal header printed on receipts."
+        },
+        "footerText": {
+          "type": "string",
+          "description": "Default footer message printed on receipts."
+        },
+        "onlineStatus": {
+          "type": "string",
+          "enum": ["online", "offline", "printing", "error"],
+          "description": "Current operational status of the POS printer."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of creation (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "deviceName",
+        "model",
+        "transportType",
+        "serialPort",
+        "baudRate",
+        "tcpHost",
+        "tcpPort",
+        "paperWidthMm",
+        "autoPrintEnabled",
+        "cutPaperDefault",
+        "openDrawerOnReceipt",
+        "headerText",
+        "footerText",
+        "onlineStatus",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PrintJob": {
+      "title": "PrintJob",
+      "description": "A cloud or web portal print job queued for the CITAQ H10-3 80mm thermal printer.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "printerId": {
+          "type": "string",
+          "description": "Target printer configuration ID."
+        },
+        "title": {
+          "type": "string",
+          "description": "Short title or order number for the print job."
+        },
+        "content": {
+          "type": "string",
+          "description": "Receipt/order text body to format and print in 80mm ESC/POS."
+        },
+        "jobType": {
+          "type": "string",
+          "enum": ["receipt", "kitchen_order", "text", "test"],
+          "description": "Formatting template type."
+        },
+        "source": {
+          "type": "string",
+          "enum": ["web_portal", "cloud_api", "pos_local", "lan_webhook"],
+          "description": "Origin of the print job."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "printing", "printed", "failed"],
+          "description": "Lifecycle state of the print job."
+        },
+        "copies": {
+          "type": "integer",
+          "description": "Number of copies to print (1 to 5)."
+        },
+        "cutPaper": {
+          "type": "boolean",
+          "description": "Whether to execute ESC/POS cutter at the end of the job."
+        },
+        "qrPayload": {
+          "type": "string",
+          "description": "Optional QR code string printed at the bottom of the receipt."
+        },
+        "errorMessage": {
+          "type": "string",
+          "description": "Optional failure reason if printing failed."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of creation (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update (FieldValue.serverTimestamp())."
+        },
+        "printedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Optional server timestamp when printing completed."
+        }
+      },
+      "required": [
+        "userId",
+        "printerId",
+        "title",
+        "content",
+        "jobType",
+        "source",
+        "status",
+        "copies",
+        "cutPaper",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/printers/{printerId}": {
+      "schema": {
+        "$ref": "#/entities/PrinterConfig"
+      },
+      "description": "CITAQ H10-3 printer hardware and cloud bridge configuration owned by the user."
+    },
+    "/users/{userId}/print_jobs/{jobId}": {
+      "schema": {
+        "$ref": "#/entities/PrintJob"
+      },
+      "description": "Real-time cloud print job queue and history for the user's POS printers."
+    }
+  }
+}

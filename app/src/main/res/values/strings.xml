@@ -1,0 +1,11 @@
+<resources>
+    <string name="app_name">CITAQ Print</string>
+    <string name="pos_device_title">CITAQ H10-3 Cloud Print</string>
+    <string name="sign_in_google">Accedi con Google</string>
+    <string name="sign_out">Disconnetti</string>
+    <string name="tab_queue">Coda Cloud</string>
+    <string name="tab_portal">Portale Web</string>
+    <string name="tab_hardware">Stampante 80mm</string>
+    <string name="service_channel_name">Servizio Stampa Automatica CITAQ</string>
+    <string name="service_notification_title">CITAQ H10-3 Bridge Attivo</string>
+</resources>

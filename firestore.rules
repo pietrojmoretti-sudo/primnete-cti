@@ -1,0 +1,144 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidPrinterConfig(data, userId) {
+      return data.userId == userId &&
+        data.deviceName is string && data.deviceName.size() >= 1 && data.deviceName.size() <= 80 &&
+        data.model is string && data.model.size() >= 1 && data.model.size() <= 50 &&
+        data.transportType in ['serial', 'usb', 'tcp', 'preview'] &&
+        data.serialPort is string && data.serialPort.size() >= 1 && data.serialPort.size() <= 64 &&
+        data.baudRate is int && data.baudRate in [9600, 19200, 38400, 57600, 115200] &&
+        data.tcpHost is string && data.tcpHost.size() <= 128 &&
+        data.tcpPort is int && data.tcpPort >= 1 && data.tcpPort <= 65535 &&
+        data.paperWidthMm is int && data.paperWidthMm in [58, 80] &&
+        data.autoPrintEnabled is bool &&
+        data.cutPaperDefault is bool &&
+        data.openDrawerOnReceipt is bool &&
+        data.headerText is string && data.headerText.size() <= 200 &&
+        data.footerText is string && data.footerText.size() <= 200 &&
+        data.onlineStatus in ['online', 'offline', 'printing', 'error'] &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidPrintJob(data, userId) {
+      return data.userId == userId &&
+        data.printerId is string && data.printerId.size() >= 1 && data.printerId.size() <= 128 &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+        data.content is string && data.content.size() >= 1 && data.content.size() <= 16000 &&
+        data.jobType in ['receipt', 'kitchen_order', 'text', 'test'] &&
+        data.source in ['web_portal', 'cloud_api', 'pos_local', 'lan_webhook'] &&
+        data.status in ['pending', 'printing', 'printed', 'failed'] &&
+        data.copies is int && data.copies >= 1 && data.copies <= 5 &&
+        data.cutPaper is bool &&
+        (!('qrPayload' in data) || (data.qrPayload is string && data.qrPayload.size() <= 500)) &&
+        (!('errorMessage' in data) || (data.errorMessage is string && data.errorMessage.size() <= 300)) &&
+        (!('printedAt' in data) || (data.printedAt is timestamp && data.printedAt <= request.time)) &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /users/{userId}/printers/{printerId} {
+      allow get: if isOwner(userId) && isValidId(printerId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+        isValidId(printerId) &&
+        incoming().keys().hasAll([
+          'userId', 'deviceName', 'model', 'transportType', 'serialPort', 'baudRate',
+          'tcpHost', 'tcpPort', 'paperWidthMm', 'autoPrintEnabled', 'cutPaperDefault',
+          'openDrawerOnReceipt', 'headerText', 'footerText', 'onlineStatus',
+          'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'userId', 'deviceName', 'model', 'transportType', 'serialPort', 'baudRate',
+          'tcpHost', 'tcpPort', 'paperWidthMm', 'autoPrintEnabled', 'cutPaperDefault',
+          'openDrawerOnReceipt', 'headerText', 'footerText', 'onlineStatus',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidPrinterConfig(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+        isValidId(printerId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        isValidPrinterConfig(incoming(), userId) &&
+        (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'deviceName', 'model', 'transportType', 'serialPort', 'baudRate',
+            'tcpHost', 'tcpPort', 'paperWidthMm', 'autoPrintEnabled', 'cutPaperDefault',
+            'openDrawerOnReceipt', 'headerText', 'footerText', 'onlineStatus', 'updatedAt'
+          ])
+        );
+
+      allow delete: if isOwner(userId) && isValidId(printerId);
+    }
+
+    match /users/{userId}/print_jobs/{jobId} {
+      allow get: if isOwner(userId) && isValidId(jobId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+        isValidId(jobId) &&
+        incoming().keys().hasAll([
+          'userId', 'printerId', 'title', 'content', 'jobType', 'source',
+          'status', 'copies', 'cutPaper', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'userId', 'printerId', 'title', 'content', 'jobType', 'source',
+          'status', 'copies', 'cutPaper', 'qrPayload', 'errorMessage',
+          'printedAt', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().status == 'pending' &&
+        isValidPrintJob(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+        isValidId(jobId) &&
+        existing().status != 'printed' &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        isValidPrintJob(incoming(), userId) &&
+        (
+          // Action: Claim pending job for printing
+          (existing().status == 'pending' && incoming().status == 'printing' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+          // Action: Mark printing/pending job as printed
+          (existing().status in ['pending', 'printing'] && incoming().status == 'printed' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'printedAt', 'updatedAt'])) ||
+          // Action: Mark pending/printing job as failed
+          (existing().status in ['pending', 'printing'] && incoming().status == 'failed' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'errorMessage', 'updatedAt'])) ||
+          // Action: Retry failed job
+          (existing().status == 'failed' && incoming().status == 'pending' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'errorMessage', 'updatedAt']))
+        );
+
+      allow delete: if isOwner(userId) && isValidId(jobId);
+    }
+  }
+}
